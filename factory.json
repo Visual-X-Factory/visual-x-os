@@ -5,6 +5,7 @@
   "project_title": "Visual X Factory",
   "alert_email": null,
   "monthly_budget_usd": 50,
+  "validator_app_id": null,
   "guardian_app_id": null,
   "required_checks": ["factory-validator", "guardian"],
   "teams": [

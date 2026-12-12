@@ -9,7 +9,7 @@ provider runtimes still need to be supplied.
 
 ## Local bootstrap
 
-Requires Python 3.12+, without third-party packages:
+Requires Linux and Python 3.12+, without third-party packages:
 
 ```sh
 python3 /home/runner/work/visual-x-os/visual-x-os/scripts/bootstrap.py validate
@@ -36,14 +36,15 @@ Edit `/home/runner/work/visual-x-os/visual-x-os/factory.json`:
 
 * Confirm the notification address. The supplied `eden@strategicmindsai,com`
   is invalid, so `alert_email` is intentionally unset rather than guessed.
-* Set `guardian_app_id` to the **numeric GitHub App ID**, not an installation
-  ID. It must belong to an independently operated guardian, not GitHub Actions.
+* Set `validator_app_id` and `guardian_app_id` to distinct **numeric GitHub App
+  IDs**, not installation IDs. They must be independently operated and cannot
+  be GitHub Actions.
 * Map the proposed builder/validator/guardian team names to the enterprise's
   actual teams before applying. No enterprise team layout was supplied.
   The bootstrap does not assign people, grant organization admin access,
   or modify other repositories.
 
-Register the two manifests in
+Register the three manifests in
 `/home/runner/work/visual-x-os/visual-x-os/templates/` using the
 [GitHub App manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)
 at `https://github.com/organizations/Visual-X-Factory/settings/apps/new`.
@@ -58,8 +59,8 @@ disabled until their authenticated handlers are deployed. Handlers must verify
 GitHub webhook signatures, deduplicate deliveries, bound retries, and treat
 issue/PR text and model output as untrusted data. Neither manifest grants
 repository administration. The builder can write code/issues/PRs/organization
-Projects v2 but cannot issue check runs; only the separate guardian can issue
-its required check.
+Projects v2 but cannot issue check runs. The separate validator and guardian
+each issue their own App-pinned check.
 
 With an authenticated `gh` CLI and an operator identity authorized to manage
 this repository, organization teams and Projects v2:
@@ -87,8 +88,13 @@ events with board state. These handlers are not supplied here.
 
 ### Validator and guardian operating contract
 
-* `factory-validator` runs the repository tests in a read-only GitHub Actions
-  job, without deployment or provider credentials.
+* Local `bootstrap-tests` runs the repository tests in a read-only GitHub
+  Actions job, without deployment or provider credentials. It is advisory:
+  PRs can modify local workflow/tests, so it cannot satisfy a required gate.
+* The independent validator emits `factory-validator` from its configured App
+  after testing the current head SHA in isolated compute against trusted
+  validation policy. Its workflow, policy and signing key must not be writable
+  by the builder. Missing or removed tests must fail validation.
 * The guardian independently evaluates the **current head SHA** and emits a
   `guardian` check from its configured App. It must fail closed on missing
   tests, security findings, policy/workflow changes it cannot verify,
@@ -100,9 +106,9 @@ events with board state. These handlers are not supplied here.
 * The builder may request native auto-merge using its installation identity;
   it must not merge directly, forge guardian evidence, weaken gates, or
   self-approve. The guardian's signing key/runtime must be inaccessible to
-  builders and PR-controlled jobs. Keep guardian policy outside builder
-  control. GitHub Actions App ID `15368` is the source pinned for the local
-  validator; the guardian is pinned to its own App ID.
+  builders and PR-controlled jobs. Keep both policies outside builder control.
+  Required checks are pinned to two distinct App IDs; GitHub Actions App ID
+  `15368` is explicitly rejected.
 * GPT/Kiro generate candidate changes in isolated workspaces; no issue text or
   model-generated shell command is executed by a privileged control plane.
   Validators check artifacts; guardians authorize promotion; alerts go to the
@@ -196,7 +202,7 @@ implemented here. Do not authorize production spending based on this template.
 Before calling the system operational:
 
 1. Confirm alert email, enterprise teams, delegated identities and budget scope.
-2. Register/install Apps and deploy the independent guardian and factory handlers.
+2. Register/install Apps and deploy independent validator/guardian and factory handlers.
 3. Apply GitHub settings; activate Projects v2 auto-add/status workflows.
 4. Deploy AWS, confirm SNS, restrict sandbox environment branches, exercise OIDC.
 5. Implement isolated builds, GPT/Kiro adapters and vetted Radar/Eitherverse input.

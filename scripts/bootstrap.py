@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -23,9 +24,13 @@ def load_config(path=ROOT / "factory.json"):
     email = config["alert_email"]
     if email is not None and not re.fullmatch(r"[^@\s,]+@[^@\s,]+\.[^@\s,]+", email):
         raise ValueError("Configure a valid alert_email; commas are not valid")
-    app_id = config["guardian_app_id"]
-    if app_id is not None and (type(app_id) is not int or app_id <= 0 or app_id == 15368):
-        raise ValueError("guardian_app_id must identify an App independent of GitHub Actions")
+    for key in ("validator_app_id", "guardian_app_id"):
+        app_id = config[key]
+        if app_id is not None and (type(app_id) is not int or app_id <= 0 or app_id == 15368):
+            raise ValueError(f"{key} must identify an App independent of GitHub Actions")
+    if (config["validator_app_id"] is not None
+            and config["validator_app_id"] == config["guardian_app_id"]):
+        raise ValueError("Validator and guardian must use separate Apps")
     if config["required_checks"] != ["factory-validator", "guardian"]:
         raise ValueError("Both validator and guardian checks are required")
     for team in config["teams"]:
@@ -49,27 +54,47 @@ def create_project(root, client, project):
     root = root.resolve()
     client_slug, project_slug = slug(client), slug(project)
     target = root / "projects" / client_slug[0].upper() / client_slug / project_slug
-    # Reject symlinks in every managed component, including existing leaf files.
-    for component in (*target.relative_to(root).parents, target.relative_to(root)):
-        if (root / component).is_symlink():
-            raise ValueError("Sandbox paths must not contain symbolic links")
-    target.mkdir(parents=True, exist_ok=True)
-    metadata = target / "project.json"
-    if metadata.is_symlink():
-        raise ValueError("Project metadata must not be a symbolic link")
-    expected = {"client": client, "project": project, "environment": "sandbox"}
-    if metadata.exists():
-        if json.loads(metadata.read_text()) != expected:
-            raise ValueError("Names collide with an existing project; choose distinct names")
-    else:
-        with metadata.open("x") as output:
-            output.write(json.dumps(expected, indent=2) + "\n")
+    # Linux directory descriptors prevent symlink substitutions between operations.
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for index, component in enumerate(
+                ("projects", client_slug[0].upper(), client_slug, project_slug)):
+            try:
+                os.mkdir(component, dir_fd=descriptor)
+            except FileExistsError:
+                pass
+            child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+            if index == 2:
+                ensure_metadata(descriptor, "client.json", {"client": client})
+        ensure_metadata(descriptor, "project.json",
+                        {"client": client, "project": project, "environment": "sandbox"})
+    except OSError as error:
+        raise ValueError("Sandbox paths must be accessible without following symlinks") from error
+    finally:
+        os.close(descriptor)
     return target
 
 
+def ensure_metadata(directory, name, expected):
+    try:
+        descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             0o600, dir_fd=directory)
+    except FileExistsError:
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+        with os.fdopen(descriptor) as source:
+            if json.load(source) != expected:
+                raise ValueError("Names collide with an existing client/project")
+    else:
+        with os.fdopen(descriptor, "w") as output:
+            output.write(json.dumps(expected, indent=2) + "\n")
+
+
 def ruleset(config):
-    if config["guardian_app_id"] is None:
-        raise ValueError("Install the independent guardian App and configure guardian_app_id")
+    if config["guardian_app_id"] is None or config["validator_app_id"] is None:
+        raise ValueError("Install independent validator/guardian Apps and configure their IDs")
     return {
         "name": "factory-guardrails",
         "target": "branch",
@@ -89,7 +114,7 @@ def ruleset(config):
             {"type": "required_status_checks", "parameters": {
                 "strict_required_status_checks_policy": True,
                 "required_status_checks": [
-                    {"context": "factory-validator", "integration_id": 15368},
+                    {"context": "factory-validator", "integration_id": config["validator_app_id"]},
                     {"context": "guardian", "integration_id": config["guardian_app_id"]}
                 ]
             }}

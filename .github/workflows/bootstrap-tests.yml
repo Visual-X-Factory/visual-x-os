@@ -1,4 +1,4 @@
-name: Factory validator
+name: Bootstrap tests
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  factory-validator:
+  bootstrap-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

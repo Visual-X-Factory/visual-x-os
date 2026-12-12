@@ -1,0 +1,12 @@
+{
+  "name": "Visual X Validator",
+  "url": "https://visualx.dev",
+  "public": false,
+  "hook_attributes": {"url": "https://visualx.dev/webhooks/validator", "active": false},
+  "default_permissions": {
+    "contents": "read",
+    "pull_requests": "read",
+    "checks": "write"
+  },
+  "default_events": ["pull_request", "check_suite"]
+}
