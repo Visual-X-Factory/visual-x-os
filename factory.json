@@ -1,0 +1,21 @@
+{
+  "organization": "Visual-X-Factory",
+  "repository": "visual-x-os",
+  "domain": "visualx.dev",
+  "project_title": "Visual X Factory",
+  "alert_email": null,
+  "monthly_budget_usd": 50,
+  "guardian_app_id": null,
+  "required_checks": ["factory-validator", "guardian"],
+  "teams": [
+    {"name": "factory-builders", "permission": "push"},
+    {"name": "factory-validators", "permission": "pull"},
+    {"name": "factory-guardians", "permission": "pull"}
+  ],
+  "providers": {
+    "gpt": {"enabled": false},
+    "kiro": {"enabled": false},
+    "radar": {"enabled": false},
+    "eitherverse": {"enabled": false}
+  }
+}
