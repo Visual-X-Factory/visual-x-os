@@ -1,0 +1,14 @@
+{
+  "name": "Visual X Factory",
+  "url": "https://visualx.dev",
+  "public": false,
+  "hook_attributes": {"url": "https://visualx.dev/webhooks/factory", "active": false},
+  "default_permissions": {
+    "contents": "write",
+    "issues": "write",
+    "pull_requests": "write",
+    "checks": "read",
+    "organization_projects": "write"
+  },
+  "default_events": ["issues", "pull_request", "check_run", "check_suite"]
+}

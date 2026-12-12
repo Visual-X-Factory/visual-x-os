@@ -1,0 +1,200 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Private Visual X Factory sandbox storage, workload identity and cost alerts",
+  "Parameters": {
+    "AlertEmail": {
+      "Type": "String",
+      "AllowedPattern": "[^@\\s,]+@[^@\\s,]+\\.[^@\\s,]+",
+      "Description": "Confirmed alert recipient; SNS email confirmation is required"
+    },
+    "GitHubRepository": {
+      "Type": "String",
+      "Default": "Visual-X-Factory/visual-x-os",
+      "AllowedValues": ["Visual-X-Factory/visual-x-os"]
+    },
+    "ExistingOidcProviderArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|arn:aws:iam::[0-9]{12}:oidc-provider/token.actions.githubusercontent.com",
+      "Description": "Reuse the account's GitHub OIDC provider if one already exists"
+    }
+  },
+  "Conditions": {
+    "CreateOidcProvider": {"Fn::Equals": [{"Ref": "ExistingOidcProviderArn"}, ""]}
+  },
+  "Resources": {
+    "ProjectsBucket": {
+      "Type": "AWS::S3::Bucket",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}
+          ]
+        },
+        "VersioningConfiguration": {"Status": "Enabled"},
+        "LifecycleConfiguration": {
+          "Rules": [{"Id": "ExpireOldSandboxVersions", "Status": "Enabled",
+                     "NoncurrentVersionExpiration": {"NoncurrentDays": 7},
+                     "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]
+        }
+      }
+    },
+    "ProjectsBucketPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {"Ref": "ProjectsBucket"},
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Deny", "Principal": "*", "Action": "s3:*",
+            "Resource": [
+              {"Fn::GetAtt": ["ProjectsBucket", "Arn"]},
+              {"Fn::Sub": "${ProjectsBucket.Arn}/*"}
+            ],
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+          }]
+        }
+      }
+    },
+    "ProjectRegistry": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [{"AttributeName": "projectPath", "AttributeType": "S"}],
+        "KeySchema": [{"AttributeName": "projectPath", "KeyType": "HASH"}],
+        "SSESpecification": {"SSEEnabled": true},
+        "PointInTimeRecoverySpecification": {"PointInTimeRecoveryEnabled": true}
+      }
+    },
+    "GitHubOidcProvider": {
+      "Type": "AWS::IAM::OIDCProvider",
+      "Condition": "CreateOidcProvider",
+      "Properties": {
+        "Url": "https://token.actions.githubusercontent.com",
+        "ClientIdList": ["sts.amazonaws.com"]
+      }
+    },
+    "SandboxRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": {"Fn::If": [
+              "CreateOidcProvider", {"Ref": "GitHubOidcProvider"},
+              {"Ref": "ExistingOidcProviderArn"}
+            ]}},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+              "token.actions.githubusercontent.com:sub": {
+                "Fn::Sub": "repo:${GitHubRepository}:environment:sandbox"
+              }
+            }}
+          }]
+        },
+        "Policies": [{
+          "PolicyName": "SandboxProjectsOnly",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {"Effect": "Allow", "Action": ["s3:ListBucket"],
+               "Resource": {"Fn::GetAtt": ["ProjectsBucket", "Arn"]},
+               "Condition": {"StringLike": {"s3:prefix": ["projects/*"]}}},
+              {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
+               "Resource": {"Fn::Sub": "${ProjectsBucket.Arn}/projects/*"}},
+              {"Effect": "Allow",
+               "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
+               "Resource": {"Fn::GetAtt": ["ProjectRegistry", "Arn"]}}
+            ]
+          }
+        }]
+      }
+    },
+    "AlertsTopic": {"Type": "AWS::SNS::Topic"},
+    "AlertsTopicPolicy": {
+      "Type": "AWS::SNS::TopicPolicy",
+      "Properties": {
+        "Topics": [{"Ref": "AlertsTopic"}],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": ["budgets.amazonaws.com", "cloudwatch.amazonaws.com"]},
+            "Action": "sns:Publish",
+            "Resource": {"Ref": "AlertsTopic"},
+            "Condition": {
+              "StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}},
+              "ArnLike": {"aws:SourceArn": [
+                {"Fn::Sub": "arn:${AWS::Partition}:budgets::${AWS::AccountId}:*"},
+                {"Fn::Sub": "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:*"}
+              ]}
+            }
+          }]
+        }
+      }
+    },
+    "AlertSubscription": {
+      "Type": "AWS::SNS::Subscription",
+      "Properties": {
+        "Protocol": "email", "Endpoint": {"Ref": "AlertEmail"},
+        "TopicArn": {"Ref": "AlertsTopic"}
+      }
+    },
+    "MonthlyBudget": {
+      "Type": "AWS::Budgets::Budget",
+      "DependsOn": "AlertsTopicPolicy",
+      "Properties": {
+        "Budget": {
+          "BudgetName": {"Fn::Sub": "${AWS::StackName}-account-monthly"},
+          "BudgetType": "COST", "TimeUnit": "MONTHLY",
+          "BudgetLimit": {"Amount": 50, "Unit": "USD"}
+        },
+        "NotificationsWithSubscribers": [
+          {"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN",
+                            "Threshold": 50, "ThresholdType": "PERCENTAGE"},
+           "Subscribers": [{"SubscriptionType": "SNS", "Address": {"Ref": "AlertsTopic"}}]},
+          {"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN",
+                            "Threshold": 80, "ThresholdType": "PERCENTAGE"},
+           "Subscribers": [{"SubscriptionType": "SNS", "Address": {"Ref": "AlertsTopic"}}]},
+          {"Notification": {"NotificationType": "ACTUAL", "ComparisonOperator": "GREATER_THAN",
+                            "Threshold": 100, "ThresholdType": "PERCENTAGE"},
+           "Subscribers": [{"SubscriptionType": "SNS", "Address": {"Ref": "AlertsTopic"}}]},
+          {"Notification": {"NotificationType": "FORECASTED", "ComparisonOperator": "GREATER_THAN",
+                            "Threshold": 100, "ThresholdType": "PERCENTAGE"},
+           "Subscribers": [{"SubscriptionType": "SNS", "Address": {"Ref": "AlertsTopic"}}]}
+        ]
+      }
+    },
+    "RegistryThrottleAlarm": {
+      "Type": "AWS::CloudWatch::Alarm",
+      "Properties": {
+        "Namespace": "AWS/DynamoDB", "MetricName": "WriteThrottleEvents",
+        "Dimensions": [{"Name": "TableName", "Value": {"Ref": "ProjectRegistry"}}],
+        "Statistic": "Sum", "Period": 300, "EvaluationPeriods": 1,
+        "Threshold": 0, "ComparisonOperator": "GreaterThanThreshold",
+        "TreatMissingData": "notBreaching",
+        "AlarmActions": [{"Ref": "AlertsTopic"}],
+        "OKActions": [{"Ref": "AlertsTopic"}]
+      }
+    }
+  },
+  "Outputs": {
+    "ProjectsBucket": {"Value": {"Ref": "ProjectsBucket"}},
+    "ProjectRegistry": {"Value": {"Ref": "ProjectRegistry"}},
+    "SandboxRoleArn": {"Value": {"Fn::GetAtt": ["SandboxRole", "Arn"]}},
+    "AlertsTopicArn": {"Value": {"Ref": "AlertsTopic"}}
+  }
+}

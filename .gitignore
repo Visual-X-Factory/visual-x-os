@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+projects/
+.env
+.env.*
+!.env.example
